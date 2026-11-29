@@ -42,16 +42,26 @@ The platform defines two major user roles based on their registration profile:
 ### Key Workflows:
 1. **Academic Onboarding**: Sign up using standard details. Users who intend to drive must register their vehicle model, color, license plate and how many passenger seats it has (1–8). E-mails are case-insensitive: they are stored trimmed and in lowercase, so `Alex@...` and `alex@...` are the same account.
 2. **Ride Creation**: Drivers register a ride with different origin and destination, a **future** departure time and 1 to 8 seats, never more than their vehicle's seat count. The system initializes the ride status to **Open ("Aberta")**. See [Departure time rules](#departure-time-rules).
+   - **Overlapping rides**: two rides overlap when their departure times are **less than 1 hour apart** (exactly 1 hour is allowed). Only **Open** or **Full** rides count. A driver cannot create a ride that overlaps another ride of theirs or a ride where they have an **accepted** seat as a passenger.
 3. **Seat Request**: Passengers browse available rides (only rides that have not departed yet) and request a seat. A request is created in **Pending ("Pendente")** status.
    - A passenger who **canceled** their request can request a seat on the same ride again.
    - A passenger whose request was **rejected** cannot request a seat on the same ride again.
+   - A passenger may have several **pending** requests for overlapping rides, but cannot request a seat if they already have an **accepted** seat or offer a ride of their own less than 1 hour apart.
 4. **Approval Cycle**: The driver views pending requests for their ride and responds. Requests can no longer be accepted once the ride has departed.
    - If accepted, the ride's available seats counter decrements. If available seats reach zero, the ride status auto-advances to **Full ("Lotada")**.
+   - Before accepting, the API checks the overlap rules again for the passenger (they may have been accepted elsewhere or created a ride in the meantime). Once accepted, the passenger's other **pending** requests for overlapping rides are transitioned to **Canceled ("Cancelada")**; they can request those rides again if they cancel the accepted seat.
    - If rejected, the request status is updated to **Rejected ("Recusada")**, and the passenger is notified via the API status.
 5. **Ride & Request Cancellation**: 
-   - If a driver cancels a ride, all accepted/pending requests are automatically transitioned to **Canceled ("Cancelada")**.
+   - If a driver cancels a ride, its **pending** requests are transitioned to **Canceled ("Cancelada")**. **Accepted** requests stay **Accepted ("Aceita")** so they show up in the passengers' trip history; the ride status (`"Cancelada"`) tells the trip was canceled.
+   - Requests for a completed or canceled ride can no longer be canceled by the passenger.
+   - Only **Open** or **Full** rides can be canceled.
    - Passengers can cancel their seat requests, returning the seat back to the pool if already accepted. However, **accepted requests cannot be canceled if the ride's departure time is within 15 minutes**.
-6. **Profile Management**: Users can update their name, WhatsApp and course; drivers can also update their vehicle data. E-mail and role (driver/passenger) cannot be changed.
+6. **Ride Completion**: A ride becomes **Completed ("Concluída")** in two ways:
+   - **By the driver**: only **after the departure time**, and only for **Open** or **Full** rides.
+   - **Automatically**: **3 hours after the departure time**, if the driver did not complete it. This is applied whenever the API lists rides or requests (no background job).
+   - Accepted requests stay **Accepted ("Aceita")**; requests still **Pending** are transitioned to **Canceled ("Cancelada")**.
+7. **Trip History**: Each user can list their completed and canceled rides, both as a driver and as a passenger (only rides where their seat was **accepted**), from the most recent to the oldest.
+8. **Profile Management**: Users can update their name, WhatsApp and course; drivers can also update their vehicle data. E-mail and role (driver/passenger) cannot be changed.
 
 ---
 
@@ -107,7 +117,7 @@ erDiagram
 #### 🚗 Ride Status (`RideStatus`)
 * **Open ("Aberta")**: Ride has available seats and is visible to passengers.
 * **Full ("Lotada")**: Ride has filled all available seats.
-* **Completed ("Concluída")**: The trip has finished successfully.
+* **Completed ("Concluída")**: The trip has finished: completed by the driver after departure, or automatically 3 hours after departure.
 * **Canceled ("Cancelada")**: The driver canceled the trip.
 
 #### 📩 Ride Request Status (`RideRequestStatus`)
@@ -363,6 +373,10 @@ These endpoints manage ride postings and require `Authorization: Bearer <token>`
   - `"O horário de partida deve ser uma data futura."` when the departure time is not in the future.
   - `"A carona deve oferecer entre 1 e 8 vagas."` when `totalSeats` is out of range.
   - `"A carona não pode oferecer mais vagas do que o seu veículo possui (4)."` when `totalSeats` is greater than the driver's `vehicleTotalSeats` (drivers registered before this field existed are only limited to 8).
+  - `"Você já oferece uma carona com saída em 17/12 às 18:30. Suas caronas precisam ter pelo menos 1 hora de diferença."` when the driver has another **Open** or **Full** ride less than 1 hour apart.
+  - `"Você tem vaga aceita em uma carona com saída em 17/12 às 18:30. Suas caronas precisam ter pelo menos 1 hora de diferença."` when the driver has an **accepted** seat as a passenger in a ride less than 1 hour apart.
+
+  The time in these messages is the conflicting ride's departure in Brasília time.
 
   `404` — `"Motorista não encontrado."` when the authenticated user no longer exists in the database.
 * **Response (Success `201 Created`)**:
@@ -417,14 +431,66 @@ Lists all rides offered by the logged-in driver.
 Each ride includes `driverName`, containing the logged-in driver's registered name.
 * **Response (Success `200 OK`)**: Same payload format as `GET /api/Rides`.
 
+#### Trip History (`GET /api/Rides/history`)
+*🔒 **Requires Authenticated User** (drivers and passengers)*
+Lists the logged-in user's **completed** (`"Concluída"`) and **canceled** (`"Cancelada"`) rides, ordered by departure time from the most recent to the oldest.
+* **As a driver**: every completed or canceled ride they offered.
+* **As a passenger**: only rides where their request was **accepted**. Pending requests, rejected requests and seats the passenger canceled are not included.
+* Rides that departed more than 3 hours ago are completed automatically before the list is built.
+* **Fields**: `role` is `"Motorista"` or `"Passageiro"`; `status` is the ride status; `passengersCount` is the number of accepted passengers; vehicle fields come from the driver.
+* **Response (Success `200 OK`)**:
+  ```json
+  {
+    "success": true,
+    "message": "Histórico de viagens recuperado com sucesso.",
+    "data": [
+      {
+        "id": "a1b2c3d4-e5f6-...",
+        "role": "Passageiro",
+        "driverName": "Jane Doe",
+        "origin": "Main Campus",
+        "destination": "Downtown",
+        "departureTime": "2026-06-01T18:30:00Z",
+        "status": "Concluída",
+        "passengersCount": 3,
+        "vehicleModel": "Honda Civic",
+        "vehicleColor": "Black",
+        "vehiclePlate": "XYZ9W87"
+      }
+    ],
+    "statusCode": 200
+  }
+  ```
+
 #### Cancel a Ride (`PATCH /api/Rides/{rideId}/cancel`)
 *🔒 **Requires Driver Role (`DriverOnly` Policy)***
-Cancels a specific ride and sets its status to `"Cancelada"`.
+Cancels a specific ride and sets its status to `"Cancelada"`. Pending requests become `"Cancelada"`; accepted requests stay `"Aceita"` (kept for the trip history).
 * **Response (Success `200 OK`)**:
   ```json
   {
     "success": true,
     "message": "Ride canceled successfully.",
+    "data": null,
+    "statusCode": 200
+  }
+  ```
+* **Errors**: `400` — `"Apenas caronas abertas ou lotadas podem ser canceladas."` when the ride is already completed or canceled.
+
+#### Complete a Ride (`PATCH /api/Rides/{rideId}/complete`)
+*🔒 **Requires Driver Role (`DriverOnly` Policy)***
+Completes a ride after its departure time and sets its status to `"Concluída"`. Accepted requests are kept as `"Aceita"`; pending requests become `"Cancelada"`. Rides not completed by the driver are completed automatically 3 hours after departure.
+* **Business rules / Errors** (`400` unless noted):
+  | Situation | Message |
+  |---|---|
+  | Ride not found (`404`) | `"Carona não encontrada."` |
+  | Ride belongs to another driver (`403`) | `"Você não tem permissão para encerrar esta carona."` |
+  | Ride is not **Open** or **Full** (already completed or canceled) | `"Apenas caronas abertas ou lotadas podem ser encerradas."` |
+  | Departure time has not been reached yet | `"A carona só pode ser encerrada depois do horário de saída."` |
+* **Response (Success `200 OK`)**:
+  ```json
+  {
+    "success": true,
+    "message": "Carona encerrada com sucesso.",
     "data": null,
     "statusCode": 200
   }
@@ -454,8 +520,10 @@ Allows a passenger to request a seat on a ride.
   | Passenger has a **pending** or **accepted** request for this ride | `"Você já solicitou uma vaga para esta carona."` |
   | Passenger's request for this ride was **rejected** | `"Sua solicitação para esta carona foi recusada pelo motorista."` |
   | `meetingPointSuggestion` longer than 250 characters | `"A sugestão de ponto de encontro deve ter no máximo 250 caracteres."` |
+  | Passenger has an **accepted** seat in a ride less than 1 hour apart | `"Você já tem vaga aceita em uma carona com saída em 17/12 às 18:30, a menos de 1 hora desta."` |
+  | Passenger offers an **Open** or **Full** ride less than 1 hour apart | `"Você oferece uma carona com saída em 17/12 às 18:30, a menos de 1 hora desta."` |
 
-  A previously **canceled** request does not block a new one. `meetingPointSuggestion` is optional: it is trimmed, and a blank value is stored as `null`.
+  A previously **canceled** request does not block a new one. **Pending** requests for overlapping rides are allowed. `meetingPointSuggestion` is optional: it is trimmed, and a blank value is stored as `null`.
 * **Response (Success `200 OK`)**:
   ```json
   {
@@ -491,6 +559,7 @@ Retrieves all requests made by the logged-in passenger.
         "origin": "Main Campus",
         "destination": "Downtown",
         "departureTime": "2026-06-01T18:30:00Z",
+        "rideStatus": "Aberta",
         "vehicleModel": "Honda Civic",
         "vehicleColor": "Black",
         "vehiclePlate": "XYZ9W87"
@@ -499,6 +568,7 @@ Retrieves all requests made by the logged-in passenger.
     "statusCode": 200
   }
   ```
+  Canceled requests are not listed. `rideStatus` is the ride status: an `"Aceita"` request with `rideStatus` `"Cancelada"` means the driver canceled the ride, and `"Concluída"` means the trip has finished.
 
 #### Cancel Request (`PATCH /api/requests/{requestId}/cancel`)
 *🔒 **Requires Authenticated User***
@@ -512,6 +582,7 @@ Allows a passenger to retract a pending or accepted seat request.
     "statusCode": 200
   }
   ```
+* **Errors**: `400` — `"Não é possível cancelar uma solicitação de uma carona encerrada ou cancelada."` when the ride is already completed or canceled.
 
 #### Get Requests for a Ride (`GET /api/requests/ride/{rideId}`)
 *🔒 **Requires Driver Role (`DriverOnly` Policy)***
@@ -537,7 +608,13 @@ Allows a driver to accept or decline a passenger's seat booking request.
   }
   ```
   *(Status transitions to `"Aceita"` if accepted, or `"Recusada"` if `accept` is false).*
-* **Errors**: `400` — `"Não é possível aceitar esta solicitação, pois a carona já partiu."` when accepting a request after the ride's departure time. Rejecting is still allowed.
+  When a request is accepted, the passenger's other **pending** requests for rides less than 1 hour apart become `"Cancelada"`.
+* **Errors** when accepting (`400`); rejecting has none of these checks:
+  - `"Não é possível aceitar esta solicitação, pois a carona já partiu."` after the ride's departure time.
+  - `"Este passageiro já tem vaga aceita em outra carona em horário próximo (menos de 1 hora de diferença)."`
+  - `"Este passageiro oferece uma carona em horário próximo (menos de 1 hora de diferença)."`
+
+  These messages do not show the passenger's other ride, to keep their schedule private.
 
 ---
 
@@ -631,16 +708,26 @@ O sistema reconhece dois perfis de usuários devidamente autenticados:
 ### Ciclo Operacional:
 1. **Cadastro Completo**: Criação da conta com curso acadêmico e contato telefônico. Perfis de motoristas incluem modelo, cor e placa do veículo e quantas vagas ele tem para passageiros (de 1 a 8). O e-mail não diferencia maiúsculas de minúsculas: ele é salvo sem espaços e em minúsculas, então `Maria@...` e `maria@...` são a mesma conta.
 2. **Postagem de Carona**: Um motorista cria uma carona com origem e destino diferentes, horário de partida **no futuro** e de 1 a 8 vagas, sem passar do número de vagas do seu veículo. O sistema cria a viagem sob o estado **Aberta**. Veja as [regras do horário de partida](#pt-regras-horario).
+   - **Caronas sobrepostas**: duas caronas se sobrepõem quando os horários de partida estão a **menos de 1 hora** um do outro (exatamente 1 hora é permitido). Só contam caronas **Abertas** ou **Lotadas**. O motorista não pode criar uma carona sobreposta a outra carona dele nem a uma carona em que tem vaga **aceita** como passageiro.
 3. **Solicitação de Assento**: Um passageiro localiza a carona (apenas caronas que ainda não partiram aparecem) e submete uma solicitação de reserva informando sugestões de embarque. O pedido entra em status **Pendente**.
    - Quem **cancelou** a própria solicitação pode solicitar vaga novamente na mesma carona.
    - Quem teve a solicitação **recusada** não pode solicitar vaga novamente na mesma carona.
+   - O passageiro pode ter várias solicitações **pendentes** em caronas sobrepostas, mas não pode pedir vaga se já tiver uma vaga **aceita** ou oferecer uma carona própria a menos de 1 hora.
 4. **Avaliação do Motorista**: O motorista analisa a solicitação pendente através da API (não é possível aceitar solicitações depois que a carona partiu):
    - Se **Aceitar**, a vaga é reservada e o número de assentos disponíveis da carona diminui. Caso as vagas cheguem a zero, o status da carona muda para **Lotada**.
+   - Antes de aceitar, a API confere de novo as regras de sobreposição para o passageiro (ele pode ter sido aceito em outra carona ou criado uma carona nesse meio-tempo). Depois do aceite, as outras solicitações **pendentes** do passageiro em caronas sobrepostas passam para **Cancelada**; ele pode pedir vaga nelas de novo se cancelar a vaga aceita.
    - Se **Recusar**, o status da solicitação atualiza para **Recusada**, permitindo ao passageiro buscar outras opções.
 5. **Políticas de Cancelamento**:
-   - Se o motorista cancelar a carona, todos os passageiros vinculados têm suas solicitações marcadas automaticamente como **Cancelada**.
+   - Se o motorista cancelar a carona, as solicitações **pendentes** passam para **Cancelada**. As **aceitas** continuam **Aceita**, para aparecerem no histórico de viagens dos passageiros; o status da carona (`"Cancelada"`) indica que a viagem foi cancelada.
+   - Solicitações de uma carona concluída ou cancelada não podem mais ser canceladas pelo passageiro.
+   - Só caronas **Abertas** ou **Lotadas** podem ser canceladas.
    - O passageiro pode remover sua própria reserva, devolvendo a vaga para a carona caso já tenha sido aceita. No entanto, **solicitações aceitas não podem ser canceladas se faltarem menos de 15 minutos para o horário de partida**.
-6. **Gestão do Perfil**: O usuário pode atualizar nome, WhatsApp e curso; motoristas também podem atualizar os dados do veículo. E-mail e perfil (motorista/passageiro) não podem ser alterados.
+6. **Encerramento da Carona**: Uma carona passa a ser **Concluída** de duas formas:
+   - **Pelo motorista**: só **depois do horário de partida**, e só para caronas **Abertas** ou **Lotadas**.
+   - **Automaticamente**: **3 horas depois do horário de partida**, se o motorista não encerrar. A regra é aplicada sempre que a API lista caronas ou solicitações (sem tarefa em segundo plano).
+   - Solicitações **Aceitas** continuam **Aceita**; as que ainda estavam **Pendentes** passam para **Cancelada**.
+7. **Histórico de Viagens**: Cada usuário pode listar suas caronas concluídas e canceladas, como motorista e como passageiro (só as caronas em que sua vaga foi **aceita**), da mais recente para a mais antiga.
+8. **Gestão do Perfil**: O usuário pode atualizar nome, WhatsApp e curso; motoristas também podem atualizar os dados do veículo. E-mail e perfil (motorista/passageiro) não podem ser alterados.
 
 ---
 
@@ -696,7 +783,7 @@ erDiagram
 #### Status da Carona (`RideStatus`)
 * **Aberta**: Possui assentos disponíveis e pode ser solicitada por passageiros.
 * **Lotada**: Atingiu o limite máximo de assentos ocupados.
-* **Concluída**: Viagem finalizada no destino.
+* **Concluída**: Viagem finalizada: encerrada pelo motorista depois da partida ou automaticamente 3 horas após a partida.
 * **Cancelada**: Viagem descontinuada pelo motorista.
 
 #### Status da Solicitação (`RideRequestStatus`)
@@ -952,6 +1039,10 @@ O `RideResponseDto` inclui `driverName` (string): o nome do motorista no cadastr
   - `"O horário de partida deve ser uma data futura."` quando o horário de partida não está no futuro.
   - `"A carona deve oferecer entre 1 e 8 vagas."` quando `totalSeats` está fora do intervalo.
   - `"A carona não pode oferecer mais vagas do que o seu veículo possui (4)."` quando `totalSeats` é maior que o `vehicleTotalSeats` do motorista (motoristas cadastrados antes de esse campo existir ficam limitados apenas a 8).
+  - `"Você já oferece uma carona com saída em 17/12 às 18:30. Suas caronas precisam ter pelo menos 1 hora de diferença."` quando o motorista tem outra carona **Aberta** ou **Lotada** a menos de 1 hora.
+  - `"Você tem vaga aceita em uma carona com saída em 17/12 às 18:30. Suas caronas precisam ter pelo menos 1 hora de diferença."` quando o motorista tem vaga **aceita** como passageiro em uma carona a menos de 1 hora.
+
+  O horário dessas mensagens é a partida da carona que conflita, no horário de Brasília.
 
   `404` — `"Motorista não encontrado."` quando o usuário autenticado não existe mais no banco.
 * **Resposta de Sucesso (`201 Created`)**:
@@ -1006,14 +1097,66 @@ Lista os cadastros de carona vinculados ao motorista ativo.
 Cada carona inclui `driverName`, com o nome cadastrado do motorista autenticado.
 * **Resposta de Sucesso (`200 OK`)**: Retorna lista de caronas estruturada no mesmo envelope.
 
+#### Histórico de Viagens (`GET /api/Rides/history`)
+*🔒 **Qualquer Usuário Autenticado** (motoristas e passageiros)*
+Lista as caronas **concluídas** (`"Concluída"`) e **canceladas** (`"Cancelada"`) do usuário logado, ordenadas pelo horário de partida, da mais recente para a mais antiga.
+* **Como motorista**: todas as caronas que ele ofereceu e que foram concluídas ou canceladas.
+* **Como passageiro**: só as caronas em que a solicitação foi **aceita**. Solicitações pendentes, recusadas e vagas canceladas pelo próprio passageiro não entram.
+* Caronas que partiram há mais de 3 horas são concluídas automaticamente antes de montar a lista.
+* **Campos**: `role` é `"Motorista"` ou `"Passageiro"`; `status` é o status da carona; `passengersCount` é a quantidade de passageiros aceitos; os dados do veículo são os do motorista.
+* **Resposta de Sucesso (`200 OK`)**:
+  ```json
+  {
+    "success": true,
+    "message": "Histórico de viagens recuperado com sucesso.",
+    "data": [
+      {
+        "id": "a1b2c3d4-e5f6-...",
+        "role": "Passageiro",
+        "driverName": "Jane Doe",
+        "origin": "Portaria Principal",
+        "destination": "Terminal Central",
+        "departureTime": "2026-06-01T18:30:00Z",
+        "status": "Concluída",
+        "passengersCount": 3,
+        "vehicleModel": "Honda Civic",
+        "vehicleColor": "Preto",
+        "vehiclePlate": "XYZ9W87"
+      }
+    ],
+    "statusCode": 200
+  }
+  ```
+
 #### Cancelar uma Carona (`PATCH /api/Rides/{rideId}/cancel`)
 *🔒 **Apenas Motoristas (`DriverOnly` Policy)***
-Invalida o trajeto e desmarca as vagas preenchidas, definindo o status como `"Cancelada"`.
+Cancela a carona, definindo o status como `"Cancelada"`. As solicitações pendentes passam para `"Cancelada"`; as aceitas continuam `"Aceita"` (ficam para o histórico de viagens).
 * **Resposta de Sucesso (`200 OK`)**:
   ```json
   {
     "success": true,
     "message": "Carona cancelada com sucesso.",
+    "data": null,
+    "statusCode": 200
+  }
+  ```
+* **Erros**: `400` — `"Apenas caronas abertas ou lotadas podem ser canceladas."` quando a carona já foi concluída ou cancelada.
+
+#### Encerrar uma Carona (`PATCH /api/Rides/{rideId}/complete`)
+*🔒 **Apenas Motoristas (`DriverOnly` Policy)***
+Encerra a carona depois do horário de partida, definindo o status como `"Concluída"`. Solicitações aceitas continuam `"Aceita"`; as pendentes passam para `"Cancelada"`. Caronas que o motorista não encerrar são concluídas automaticamente 3 horas após a partida.
+* **Regras de negócio / Erros** (`400`, salvo indicação):
+  | Situação | Mensagem |
+  |---|---|
+  | Carona inexistente (`404`) | `"Carona não encontrada."` |
+  | Carona de outro motorista (`403`) | `"Você não tem permissão para encerrar esta carona."` |
+  | Carona não está **Aberta** nem **Lotada** (já concluída ou cancelada) | `"Apenas caronas abertas ou lotadas podem ser encerradas."` |
+  | Horário de partida ainda não chegou | `"A carona só pode ser encerrada depois do horário de saída."` |
+* **Resposta de Sucesso (`200 OK`)**:
+  ```json
+  {
+    "success": true,
+    "message": "Carona encerrada com sucesso.",
     "data": null,
     "statusCode": 200
   }
@@ -1043,8 +1186,10 @@ Cria um pedido pendente de assento na carona informada.
   | Passageiro já tem solicitação **pendente** ou **aceita** nesta carona | `"Você já solicitou uma vaga para esta carona."` |
   | Solicitação do passageiro nesta carona foi **recusada** | `"Sua solicitação para esta carona foi recusada pelo motorista."` |
   | `meetingPointSuggestion` com mais de 250 caracteres | `"A sugestão de ponto de encontro deve ter no máximo 250 caracteres."` |
+  | Passageiro tem vaga **aceita** em uma carona a menos de 1 hora | `"Você já tem vaga aceita em uma carona com saída em 17/12 às 18:30, a menos de 1 hora desta."` |
+  | Passageiro oferece uma carona **Aberta** ou **Lotada** a menos de 1 hora | `"Você oferece uma carona com saída em 17/12 às 18:30, a menos de 1 hora desta."` |
 
-  Uma solicitação **cancelada** anteriormente não impede um novo pedido. O `meetingPointSuggestion` é opcional: fica sem espaços nas pontas, e um valor em branco é salvo como `null`.
+  Uma solicitação **cancelada** anteriormente não impede um novo pedido. Solicitações **pendentes** em caronas sobrepostas são permitidas. O `meetingPointSuggestion` é opcional: fica sem espaços nas pontas, e um valor em branco é salvo como `null`.
 * **Resposta de Sucesso (`200 OK`)**:
   ```json
   {
@@ -1080,6 +1225,7 @@ Recupera todos os pedidos de assento criados pelo passageiro logado.
         "origin": "Portaria Principal",
         "destination": "Terminal Central",
         "departureTime": "2026-06-01T18:30:00Z",
+        "rideStatus": "Aberta",
         "vehicleModel": "Honda Civic",
         "vehicleColor": "Preto",
         "vehiclePlate": "XYZ9W87"
@@ -1088,6 +1234,7 @@ Recupera todos os pedidos de assento criados pelo passageiro logado.
     "statusCode": 200
   }
   ```
+  Solicitações canceladas não são listadas. `rideStatus` é o status da carona: uma solicitação `"Aceita"` com `rideStatus` `"Cancelada"` significa que o motorista cancelou a carona, e `"Concluída"` significa que a viagem terminou.
 
 #### Cancelar Minha Solicitação (`PATCH /api/requests/{requestId}/cancel`)
 *🔒 **Qualquer Usuário Autenticado***
@@ -1101,6 +1248,7 @@ Permite a desistência de um pedido feito previamente pelo passageiro.
     "statusCode": 200
   }
   ```
+* **Erros**: `400` — `"Não é possível cancelar uma solicitação de uma carona encerrada ou cancelada."` quando a carona já foi concluída ou cancelada.
 
 #### Listar Solicitações de uma Carona (`GET /api/requests/ride/{rideId}`)
 *🔒 **Apenas Motoristas (`DriverOnly` Policy)***
@@ -1126,7 +1274,13 @@ Deferimento (Aceite ou Recusa) de reservas sob a ótica do motorista.
   }
   ```
   *(Status transita para `"Aceita"` ou `"Recusada"`, conforme o campo `accept`).*
-* **Erros**: `400` — `"Não é possível aceitar esta solicitação, pois a carona já partiu."` ao tentar aceitar depois do horário de partida. Recusar continua permitido.
+  Quando uma solicitação é aceita, as outras solicitações **pendentes** do passageiro em caronas a menos de 1 hora passam para `"Cancelada"`.
+* **Erros** ao aceitar (`400`); recusar não passa por essas checagens:
+  - `"Não é possível aceitar esta solicitação, pois a carona já partiu."` depois do horário de partida.
+  - `"Este passageiro já tem vaga aceita em outra carona em horário próximo (menos de 1 hora de diferença)."`
+  - `"Este passageiro oferece uma carona em horário próximo (menos de 1 hora de diferença)."`
+
+  Essas mensagens não mostram a outra carona do passageiro, para preservar a agenda dele.
 
 ---
 
