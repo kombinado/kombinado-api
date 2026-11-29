@@ -1,12 +1,12 @@
 # Kombinado API 🚗
 
-[![Backend](https://img.shields.io/badge/.NET_8-512BD4?style=for-the-badge&logo=.net&logoColor=white)](https://dotnet.microsoft.com/download/dotnet/8.0)
+[![Backend](https://img.shields.io/badge/.NET_10-512BD4?style=for-the-badge&logo=.net&logoColor=white)](https://dotnet.microsoft.com/download/dotnet/10.0)
 [![Database](https://img.shields.io/badge/PostgreSQL-4169E1?style=for-the-badge&logo=postgresql&logoColor=white)](https://www.postgresql.org/)
 [![Containerization](https://img.shields.io/badge/Docker-2496ED?style=for-the-badge&logo=docker&logoColor=white)](https://www.docker.com/)
 [![ORM](https://img.shields.io/badge/Entity_Framework_Core-512BD4?style=for-the-badge&logo=.net&logoColor=white)](https://learn.microsoft.com/en-us/ef/core/)
 [![Auth](https://img.shields.io/badge/JWT_Auth-000000?style=for-the-badge&logo=jsonwebtokens&logoColor=white)](https://jwt.io/)
 
-Kombinado API is the production-ready backend service powering **Kombinado**, a collaborative academic carpooling platform. Designed for university campuses, the API enables students and university staff to offer, request, and manage rides efficiently. By sharing commutes, users reduce transportation costs, optimize campus parking, and decrease their carbon footprint while fostering a supportive academic community.
+Kombinado API is the production-ready backend service powering **Kombinado**, a collaborative academic carpooling platform. Designed for university campuses, the API enables students with an institutional e-mail to offer, request, and manage rides efficiently. By sharing commutes, users reduce transportation costs, optimize campus parking, and decrease their carbon footprint while fostering a supportive academic community.
 
 ---
 
@@ -124,7 +124,7 @@ erDiagram
 * **Pending ("Pendente")**: Request is awaiting driver's review.
 * **Accepted ("Aceita")**: Driver approved the request; seat is reserved.
 * **Rejected ("Recusada")**: Driver declined the request.
-* **Cancelled ("Cancelada")**: Passenger retracted the request.
+* **Canceled ("Cancelada")**: The passenger withdrew the request, or the API canceled it because it was still pending when the ride was canceled or completed, or when the passenger was accepted on an overlapping ride.
 
 ---
 
@@ -685,7 +685,7 @@ Replaces the editable profile data of the authenticated user. Send **all** field
 <details>
 <summary><b>Clique para expandir a documentação em Português brasileiro</b></summary>
 
-A API do Kombinado é o serviço de backend corporativo da plataforma de carona acadêmica **Kombinado**. Desenvolvido com foco no ambiente universitário, o ecossistema permite que estudantes e servidores compartilhem suas rotas diárias de deslocamento. Ao otimizar o transporte acadêmico, o serviço reduz custos, alivia o tráfego nos estacionamentos internos e apoia as diretrizes de mobilidade sustentável da instituição.
+A API do Kombinado é o serviço de backend corporativo da plataforma de carona acadêmica **Kombinado**. Desenvolvido com foco no ambiente universitário, o ecossistema permite que estudantes com e-mail institucional compartilhem suas rotas diárias de deslocamento. Ao otimizar o transporte acadêmico, o serviço reduz custos, alivia o tráfego nos estacionamentos internos e apoia as diretrizes de mobilidade sustentável da instituição.
 
 ---
 
@@ -790,7 +790,7 @@ erDiagram
 * **Pendente**: Aguardando a aprovação do motorista.
 * **Aceita**: Aprovada pelo motorista, assento assegurado.
 * **Recusada**: Indeferida pelo motorista.
-* **Cancelada**: Desistência manifestada pelo passageiro.
+* **Cancelada**: O passageiro desistiu do pedido, ou a API o cancelou porque ainda estava pendente quando a carona foi cancelada ou concluída, ou quando o passageiro foi aceito em uma carona sobreposta.
 
 ---
 
